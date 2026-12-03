@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { scheduledCandidateWeek } from "@/lib/candidateWeek";
 import { isAuthorizedCronRequest } from "@/lib/publicPosts";
 
 export const dynamic = "force-dynamic";
@@ -33,7 +34,16 @@ async function callJob(path: string, body: Record<string, unknown>): Promise<{
     const text = await res.text();
     let payload;
     try { payload = JSON.parse(text); } catch { /* A non-JSON job response is a failure. */ }
-    const ok = res.ok && !!payload && payload.success !== false &&
+    if (name === "weekly-discovery" || name === "generate-weekly-posts") {
+      console.info("OCC weekly handoff", {
+        job: name, requestedWeek: body.weekStartDate, actualWeek: payload?.weekStartDate,
+        candidatesInserted: payload?.candidatesInserted, candidatesProcessed: payload?.candidatesProcessed,
+        postsGenerated: payload?.postsGenerated,
+      });
+    }
+    const correctWeek = !body.weekStartDate || payload?.weekStartDate === body.weekStartDate;
+    const discoveryFailed = name === "weekly-discovery" && Array.isArray(payload?.errors) && payload.errors.length > 0;
+    const ok = res.ok && !!payload && payload.success !== false && correctWeek && !discoveryFailed &&
       !(typeof payload.postsFailed === "number" && payload.postsFailed > 0);
     return { name, status: res.status, ok, body: text.slice(0, 400) };
   } catch (error) {
@@ -47,7 +57,9 @@ async function runOrchestrator(req: NextRequest) {
     return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
   }
 
-  const weekday = new Date().getUTCDay(); // 0=Sun ... 6=Sat
+  const now = new Date();
+  const weekday = now.getUTCDay(); // 0=Sun ... 6=Sat
+  const weekStartDate = scheduledCandidateWeek(now);
   const jobs: Array<{ path: string; body: Record<string, unknown> }> = [];
 
   // Always run first (quick): keep images ready for scheduled releases.
@@ -59,10 +71,10 @@ async function runOrchestrator(req: NextRequest) {
     jobs.push({ path: "/api/jobs/dedupe-inventory", body: { dryRun: false } });
     scheduled = "dedupe";
   } else if (weekday === 6) {
-    jobs.push({ path: "/api/jobs/weekly-discovery", body: {} });
+    jobs.push({ path: "/api/jobs/weekly-discovery", body: { weekStartDate } });
     scheduled = "discovery";
   } else if (weekday === 1) {
-    jobs.push({ path: "/api/jobs/generate-weekly-posts", body: { stagger: true, liveCount: 3, spacingDays: 1 } });
+    jobs.push({ path: "/api/jobs/generate-weekly-posts", body: { weekStartDate, stagger: true, liveCount: 3, spacingDays: 1 } });
     scheduled = "generation";
   }
 

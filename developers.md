@@ -353,8 +353,6 @@ Both apps deploy on **Vercel** from `main` (push to deploy).
 
 *End of onboarding. When you change behavior in code, update this file in the same PR — future you (and the next junior) will thank you.*
 
+### Scheduled candidate handoff
 
-
-
-
-
+Saturday discovery and the following Monday generation both use the Sunday starting Saturday’s UTC week. The orchestrator passes an explicit `weekStartDate` to both authenticated jobs and logs the requested and returned week plus counts. Admin/manual requests that omit the key still use the current UTC week. Run `node --test tests/candidate-week.test.cjs` to check the rollover and the job request bodies without calling outside services.

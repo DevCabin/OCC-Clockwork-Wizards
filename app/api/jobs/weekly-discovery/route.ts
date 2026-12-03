@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { extractProductsFromUrl } from "@/lib/firecrawl";
 import { scoreProductWithOpenAI } from "@/lib/openai";
+import { resolveCandidateWeek } from "@/lib/candidateWeek";
 import { getSupabaseClient } from "@/lib/supabase";
 import { normalizeTitle, domainAllowed } from "@/lib/products";
 import { candidateProductSchema } from "@/lib/types";
@@ -14,15 +15,6 @@ function isAuthorized(req: NextRequest): boolean {
   if (!secret) return false;
   const auth = req.headers.get("authorization");
   return auth === `Bearer ${secret}`;
-}
-
-function getWeekStartDate(date = new Date()): string {
-  const d = new Date(date);
-  const day = d.getDay(); // 0 = Sunday
-  const diff = d.getDate() - day;
-  d.setDate(diff);
-  d.setHours(0, 0, 0, 0);
-  return d.toISOString().slice(0, 10);
 }
 
 function buildAmazonSearchUrls(category: string, tags: string[], searchTerms: string[]): string[] {
@@ -62,8 +54,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
   }
 
+  const body = await req.json().catch(() => ({}));
+  const weekStartDate = resolveCandidateWeek(body?.weekStartDate);
+  if (!weekStartDate) {
+    return NextResponse.json({ success: false, error: "weekStartDate must be a Sunday in YYYY-MM-DD format" }, { status: 400 });
+  }
   const supabase = getSupabaseClient();
-  const weekStartDate = getWeekStartDate();
   const errors: string[] = [];
   
   // Load active rules
