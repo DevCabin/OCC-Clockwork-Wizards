@@ -65,9 +65,10 @@ export async function POST(req: NextRequest) {
 
   try {
     // Load per-rule min_score thresholds so publishing is automatic by min_score.
-    const { data: rulesData } = await supabase
+    const { data: rulesData, error: rulesError } = await supabase
       .from("weekly_discovery_rules")
       .select("id, min_score");
+    if (rulesError) throw new Error(`Could not read discovery rules: ${rulesError.message}`);
     const minScoreByRule = new Map<string, number>();
     for (const rule of rulesData ?? []) {
       const r = rule as { id?: string; min_score?: number | null };
@@ -247,13 +248,15 @@ export async function POST(req: NextRequest) {
       ? Math.max(1, Number(body.spacingDays))
       : 1;
 
+    let postsPublished = 0;
+    let releaseFailed = 0;
     if (body?.stagger !== false && generatedPostIds.length > 0) {
       const now = Date.now();
       const liveIds = generatedPostIds.slice(0, staggerLiveCount);
       const scheduleIds = generatedPostIds.slice(staggerLiveCount);
 
       if (liveIds.length > 0) {
-        await supabase
+        const { error } = await supabase
           .from("posts")
           .update({
             status: "published",
@@ -261,21 +264,32 @@ export async function POST(req: NextRequest) {
             published_at: new Date(now).toISOString(),
           })
           .in("id", liveIds);
+        if (error) {
+          releaseFailed += liveIds.length;
+          errors.push(`Immediate publication failed: ${error.message}`);
+        } else {
+          postsPublished = liveIds.length;
+        }
       }
 
       for (let i = 0; i < scheduleIds.length; i += 1) {
         const when = new Date(now + (i + 1) * staggerSpacingDays * 24 * 60 * 60 * 1000).toISOString();
-        await supabase
+        const { error } = await supabase
           .from("posts")
           .update({ status: "ready", scheduled_for: when, published_at: null })
           .eq("id", scheduleIds[i]);
-        staggeredScheduled += 1;
+        if (error) {
+          releaseFailed += 1;
+          errors.push(`Scheduling failed for post ${scheduleIds[i]}: ${error.message}`);
+        } else {
+          staggeredScheduled += 1;
+        }
       }
     }
 
     // Update run record
-    const finalStatus = postsFailed > 0 && postsGenerated === 0 ? "failed" : 
-                        postsFailed > 0 ? "partial" : "completed";
+    const finalStatus = postsFailed > 0 && postsGenerated === 0 ? "failed" :
+                        postsFailed + releaseFailed > 0 ? "partial" : "completed";
     
     await supabase
       .from("content_generation_runs")
@@ -287,7 +301,8 @@ export async function POST(req: NextRequest) {
           posts_generated: postsGenerated,
           posts_failed: postsFailed,
           posts_skipped_no_image: postsSkippedNoImage,
-          posts_live: Math.min(staggerLiveCount, generatedPostIds.length),
+          posts_live: postsPublished,
+          posts_release_failed: releaseFailed,
           posts_scheduled: staggeredScheduled,
           post_ids: generatedPostIds,
         },
@@ -296,17 +311,18 @@ export async function POST(req: NextRequest) {
       .eq("id", runId);
 
     return NextResponse.json({
-      success: finalStatus !== "failed",
+      success: finalStatus === "completed",
       weekStartDate,
       runId,
       candidatesProcessed: candidates.length,
       postsGenerated,
       postsFailed,
       postsSkippedNoImage,
+      releaseFailed,
       staggeredScheduled,
       postIds: generatedPostIds,
       errors: errors.slice(0, 5),
-    });
+    }, { status: finalStatus === "completed" ? 200 : 502 });
 
   } catch (error) {
     // Update run record to failed

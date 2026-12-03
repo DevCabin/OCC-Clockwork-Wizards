@@ -31,7 +31,11 @@ async function callJob(path: string, body: Record<string, unknown>): Promise<{
       cache: "no-store",
     });
     const text = await res.text();
-    return { name, status: res.status, ok: res.ok, body: text.slice(0, 400) };
+    let payload;
+    try { payload = JSON.parse(text); } catch { /* A non-JSON job response is a failure. */ }
+    const ok = res.ok && !!payload && payload.success !== false &&
+      !(typeof payload.postsFailed === "number" && payload.postsFailed > 0);
+    return { name, status: res.status, ok, body: text.slice(0, 400) };
   } catch (error) {
     return { name, status: "error", ok: false, body: String(error).slice(0, 200) };
   }
@@ -67,12 +71,16 @@ async function runOrchestrator(req: NextRequest) {
     results.push(await callJob(job.path, job.body));
   }
 
+  const failed = results.filter(job => !job.ok);
+  if (failed.length) {
+    console.error("OCC scheduled jobs failed:", failed.map(({ name, status }) => ({ name, status })));
+  }
   return NextResponse.json({
-    success: true,
+    success: failed.length === 0,
     utcWeekday: weekday,
     scheduled,
     results,
-  });
+  }, { status: failed.length ? 502 : 200 });
 }
 
 // Vercel Cron invokes with GET (daily, once/day — Hobby-safe). POST allowed for manual runs.
